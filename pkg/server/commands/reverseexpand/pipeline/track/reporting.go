@@ -1,140 +1,108 @@
 package track
 
 import (
+	"context"
 	"sync"
+	"sync/atomic"
 )
-
-// Tracker is a concurrency-safe counter with condition-based waiting.
-type Tracker struct {
-	value int64
-	mu    sync.Mutex
-	wait  sync.Cond
-}
-
-func NewTracker() *Tracker {
-	t := &Tracker{}
-	t.wait.L = &t.mu
-	return t
-}
-
-func (t *Tracker) Inc() {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-
-	t.value++
-
-	if t.value == 0 || t.value == 1 {
-		t.wait.Broadcast()
-	}
-}
-
-func (t *Tracker) Dec() {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-
-	t.value--
-
-	if t.value <= 1 && t.value >= -1 {
-		t.wait.Broadcast()
-	}
-}
-
-func (t *Tracker) Load() int64 {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-
-	return t.value
-}
-
-// Wait blocks until fn returns true, re-evaluating on each count change.
-func (t *Tracker) Wait(fn func(int64) bool) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-
-	for {
-		if fn(t.value) {
-			return
-		}
-		t.wait.Wait()
-	}
-}
 
 // Reporter updates a single entry in a StatusPool. Not safe for concurrent use.
 type Reporter struct {
-	ndx    int
+	index  int
 	parent *StatusPool
 }
 
-func (r *Reporter) Report(status bool) {
-	r.parent.set(r.ndx, status)
+func (r *Reporter) Report() {
+	r.parent.set(r.index)
+}
+
+func (r *Reporter) Inc() {
+	r.parent.inc()
+}
+
+func (r *Reporter) Dec() {
+	r.parent.dec()
 }
 
 // Wait blocks until fn returns true for the pool's aggregate status.
-func (r *Reporter) Wait(fn func(status bool) bool) {
-	r.parent.Wait(fn)
+func (r *Reporter) Wait(ctx context.Context) bool {
+	return r.parent.Wait(ctx)
 }
 
 // StatusPool aggregates boolean statuses from multiple sources.
 // Returns true if any source is true.
 type StatusPool struct {
-	mu   sync.Mutex
-	wait *sync.Cond
-	init sync.Once
-	pool []bool
+	mu         sync.Mutex
+	pool       []bool
+	inflight   atomic.Int64
+	total      atomic.Int64
+	zero       atomic.Bool
+	ready      chan struct{}
+	quiescence chan struct{}
 }
 
-func (sp *StatusPool) initialize() {
-	sp.wait = sync.NewCond(&sp.mu)
+func NewStatusPool() *StatusPool {
+	var sp StatusPool
+	sp.ready = make(chan struct{})
+	sp.quiescence = make(chan struct{})
+	return &sp
+}
+
+func (sp *StatusPool) inc() int64 {
+	sp.total.Add(1)
+	return sp.inflight.Add(1)
+}
+
+func (sp *StatusPool) dec() int64 {
+	value := sp.inflight.Add(-1)
+	if value == 0 {
+		if !sp.zero.Swap(true) {
+			close(sp.quiescence)
+		}
+	}
+	return value
 }
 
 // Register adds a source and returns its Reporter. Thread safe.
 func (sp *StatusPool) Register() *Reporter {
-	sp.mu.Lock()
-	defer sp.mu.Unlock()
-
-	sp.pool = append(sp.pool, false)
-	ndx := len(sp.pool) - 1
+	sp.pool = append(sp.pool, true)
+	index := len(sp.pool) - 1
 
 	return &Reporter{
-		ndx:    ndx,
+		index:  index,
 		parent: sp,
 	}
 }
 
-func (sp *StatusPool) set(ndx int, value bool) {
-	sp.mu.Lock()
-	defer sp.mu.Unlock()
+func (sp *StatusPool) set(index int) {
+	if sp.pool[index] {
+		sp.mu.Lock()
+		defer sp.mu.Unlock()
+		sp.pool[index] = false
 
-	sp.init.Do(sp.initialize)
-
-	sp.pool[ndx] = value
-	sp.wait.Broadcast()
-}
-
-func (sp *StatusPool) get() bool {
-	for _, s := range sp.pool {
-		if s {
-			return true
+		for _, value := range sp.pool {
+			if value {
+				return
+			}
 		}
+		close(sp.ready)
 	}
-	return false
-}
-
-func (sp *StatusPool) Status() bool {
-	sp.mu.Lock()
-	defer sp.mu.Unlock()
-
-	return sp.get()
 }
 
 // Wait blocks until fn returns true, re-evaluating on each status change.
-func (sp *StatusPool) Wait(fn func(status bool) bool) {
-	sp.mu.Lock()
-	defer sp.mu.Unlock()
-
-	sp.init.Do(sp.initialize)
-
-	for !fn(sp.get()) {
-		sp.wait.Wait()
+func (sp *StatusPool) Wait(ctx context.Context) bool {
+	select {
+	case <-sp.ready:
+	case <-ctx.Done():
+		return false
 	}
+
+	if sp.total.Load() > 0 {
+		select {
+		case <-sp.quiescence:
+		case <-ctx.Done():
+			return false
+		}
+	}
+	return true
 }

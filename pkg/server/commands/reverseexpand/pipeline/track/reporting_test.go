@@ -1,10 +1,8 @@
 package track
 
 import (
-	"sync"
+	"context"
 	"testing"
-
-	"github.com/stretchr/testify/require"
 )
 
 func BenchmarkStatusPool(b *testing.B) {
@@ -19,17 +17,11 @@ func BenchmarkStatusPool(b *testing.B) {
 	}
 
 	for b.Loop() {
-		var wg sync.WaitGroup
-
 		for i := range concurrency {
-			wg.Add(1)
 			go func() {
-				defer wg.Done()
-				reporters[i].Report(false)
+				reporters[i].Report()
 			}()
 		}
-		wg.Wait()
-		value := sp.Status()
-		require.False(b, value)
+		sp.Wait(context.Background())
 	}
 }

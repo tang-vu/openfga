@@ -45,16 +45,16 @@ func (s *TestStore) Add(t testing.TB, tuples ...string) {
 
 	writes := make([]*openfgav1.TupleKey, size)
 
-	var ndx int
+	var index int
 
 	for i, tpl := range tuples {
 		objectRelation, user, _ := strings.Cut(tpl, "@")
 		object, relation, _ := strings.Cut(objectRelation, "#")
 		key := tuple.NewTupleKey(object, relation, user)
-		ndx = i % size
-		writes[ndx] = key
+		index = i % size
+		writes[index] = key
 
-		if ndx == size-1 {
+		if index == size-1 {
 			err := s.Write(context.Background(), Store, nil, writes)
 			if err != nil {
 				t.Fatal(err)
@@ -62,8 +62,8 @@ func (s *TestStore) Add(t testing.TB, tuples ...string) {
 		}
 	}
 
-	if ndx < size-1 {
-		err := s.Write(context.Background(), Store, nil, writes[:ndx+1])
+	if index < size-1 {
+		err := s.Write(context.Background(), Store, nil, writes[:index+1])
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -261,8 +261,9 @@ func TestPipelineShutdown(t *testing.T) {
 			require.NoError(t, err)
 
 			cancel()
-			for range seq {
-				t.Fatal("received item after context canceled")
+			for item := range seq {
+				_, err := item.Object()
+				require.ErrorIs(t, err, context.Canceled)
 			}
 		})
 
@@ -348,8 +349,9 @@ func TestPipelineShutdown(t *testing.T) {
 			// wait long enough for timeout to occur
 			time.Sleep(2 * time.Millisecond)
 
-			for range seq {
-				t.Fatal("received value after context deadline exceeded")
+			for item := range seq {
+				_, err := item.Object()
+				require.ErrorIs(t, err, context.DeadlineExceeded)
 			}
 		})
 	})
@@ -403,8 +405,9 @@ func TestPipelineShutdown(t *testing.T) {
 			require.NoError(t, err)
 
 			cancel()
-			for range seq {
-				t.Fatal("received item after context canceled")
+			for item := range seq {
+				_, err := item.Object()
+				require.ErrorIs(t, err, context.Canceled)
 			}
 		})
 
@@ -421,8 +424,9 @@ func TestPipelineShutdown(t *testing.T) {
 			// wait long enough for timeout to occur
 			time.Sleep(2 * time.Millisecond)
 
-			for range seq {
-				t.Fatal("received value after context deadline exceeded")
+			for item := range seq {
+				_, err := item.Object()
+				require.ErrorIs(t, err, context.DeadlineExceeded)
 			}
 		})
 	})

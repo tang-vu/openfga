@@ -623,7 +623,9 @@ func (q *ListObjectsQuery) Execute(
 				return nil, serverErrors.HandleError("", err)
 			}
 
-			res.Objects = append(res.Objects, value)
+			if err == nil {
+				res.Objects = append(res.Objects, value)
+			}
 
 			// Check if we've reached the max results limit
 			if maxResults > 0 && uint32(len(res.Objects)) >= maxResults {
@@ -792,13 +794,15 @@ func (q *ListObjectsQuery) ExecuteStreamed(ctx context.Context, req *openfgav1.S
 				return nil, serverErrors.HandleError("", err)
 			}
 
-			if err := srv.Send(&openfgav1.StreamedListObjectsResponse{
-				Object: value,
-			}); err != nil {
-				return nil, serverErrors.HandleError("", err)
-			}
+			if err == nil {
+				if err := srv.Send(&openfgav1.StreamedListObjectsResponse{
+					Object: value,
+				}); err != nil {
+					return nil, serverErrors.HandleError("", err)
+				}
 
-			listObjectsCount++
+				listObjectsCount++
+			}
 
 			// Check if we've reached the max results limit
 			if maxResults > 0 && listObjectsCount >= maxResults {
